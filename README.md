@@ -25,7 +25,7 @@ No tool both draws a treemap and runs headless, none reconciles its total to the
 Each release attaches installers and standalone binaries with a `SHA256SUMS` file: a macOS pkg and dmg, Linux deb and rpm, a Windows msi, and a single executable per platform that runs with no installer (Linux binaries are statically linked). The macOS binary is signed ad hoc, not notarised.
 
 ```sh
-brew tap Mearman/tilefs https://github.com/Mearman/tilefs && brew install --cask tilefs
+brew tap Mearman/tilefs https://github.com/Mearman/tilefs && brew trust mearman/tilefs && brew install --cask tilefs
 scoop bucket add tilefs https://github.com/Mearman/tilefs && scoop install tilefs
 ```
 
