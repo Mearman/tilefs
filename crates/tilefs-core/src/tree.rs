@@ -24,6 +24,15 @@ pub struct Node {
     pub entries: u64,
 }
 
+/// The fields of a node that come from the entry read off disk.
+pub(crate) struct NodeInit {
+    pub kind: Kind,
+    pub flags: EntryFlags,
+    pub mtime: i64,
+    pub physical: u64,
+    pub logical: u64,
+}
+
 #[derive(Debug, Default)]
 pub struct Tree {
     pub nodes: Vec<Node>,
@@ -33,16 +42,14 @@ pub struct Tree {
 impl Tree {
     pub const ROOT: NodeId = 0;
 
-    pub(crate) fn push(
-        &mut self,
-        name: &[u8],
-        parent: NodeId,
-        kind: Kind,
-        flags: EntryFlags,
-        mtime: i64,
-        physical: u64,
-        logical: u64,
-    ) -> NodeId {
+    pub(crate) fn push(&mut self, name: &[u8], parent: NodeId, init: NodeInit) -> NodeId {
+        let NodeInit {
+            kind,
+            flags,
+            mtime,
+            physical,
+            logical,
+        } = init;
         let id = NodeId::try_from(self.nodes.len()).expect("more than u32::MAX entries");
         let name_off = u32::try_from(self.names.len()).expect("name pool over 4 GiB");
         self.names.extend_from_slice(name);

@@ -1,7 +1,7 @@
 //! Parallel scan: workers read directories, one builder thread owns the tree.
 
 use crate::entry::{EntryFlags, Kind, RawEntry};
-use crate::tree::{NodeId, Tree};
+use crate::tree::{NodeId, NodeInit, Tree};
 use crate::walker::Walker;
 use crossbeam_channel::{Sender, unbounded};
 use serde::{Deserialize, Serialize};
@@ -140,7 +140,17 @@ pub fn scan(walker: &dyn Walker, root: &Path, opts: &ScanOptions) -> io::Result<
                 };
                 let dataless = flags.has(EntryFlags::DATALESS);
                 let physical = if dataless { 0 } else { e.physical };
-                let nid = tree.push(&e.name, id, e.kind, flags, e.mtime, physical, e.logical);
+                let nid = tree.push(
+                    &e.name,
+                    id,
+                    NodeInit {
+                        kind: e.kind,
+                        flags,
+                        mtime: e.mtime,
+                        physical,
+                        logical: e.logical,
+                    },
+                );
                 if e.kind == Kind::File && e.nlink > 1 {
                     link_keys.insert(nid, (e.dev, e.id));
                 }
@@ -179,14 +189,14 @@ fn dedupe_hard_links(tree: &mut Tree, keys: &HashMap<NodeId, (u64, u64)>) -> u64
     let mut dupes = 0;
     let mut stack = vec![Tree::ROOT];
     while let Some(id) = stack.pop() {
-        if let Some(key) = keys.get(&id) {
-            if !seen.insert(*key) {
-                let n = &mut tree.nodes[id as usize];
-                n.own_physical = 0;
-                n.physical = 0;
-                n.flags.0 |= EntryFlags::LINK_DUPLICATE;
-                dupes += 1;
-            }
+        if let Some(key) = keys.get(&id)
+            && !seen.insert(*key)
+        {
+            let n = &mut tree.nodes[id as usize];
+            n.own_physical = 0;
+            n.physical = 0;
+            n.flags.0 |= EntryFlags::LINK_DUPLICATE;
+            dupes += 1;
         }
         // Children are sorted by name; push in reverse so the smallest name pops first.
         for c in tree.children(id).rev() {
