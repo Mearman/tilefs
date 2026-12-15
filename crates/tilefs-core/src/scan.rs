@@ -76,11 +76,13 @@ pub fn scan(walker: &dyn Walker, root: &Path, opts: &ScanOptions) -> io::Result<
     tree.push(
         root_name.as_bytes(),
         0,
-        Kind::Dir,
-        EntryFlags::default(),
-        0,
-        0,
-        0,
+        NodeInit {
+            kind: Kind::Dir,
+            flags: EntryFlags::default(),
+            mtime: 0,
+            physical: 0,
+            logical: 0,
+        },
     );
 
     let mut allowed: HashSet<u64> = HashSet::from([root_dev]);
