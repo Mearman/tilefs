@@ -197,3 +197,70 @@ jobs:
           git add Casks/tilefs.rb bucket/tilefs.json
           git diff --cached --quiet || git commit -m "chore: update the cask and Scoop manifest for ${TAG}"
           git push origin HEAD:main
+
+  # Installs the published release every supported way and checks the version it prints.
+  verify:
+    needs: [plan, publish]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos-cask, os: macos-latest }
+          - { name: macos-standalone, os: macos-latest }
+          - { name: macos-pkg, os: macos-latest }
+          - { name: windows-scoop, os: windows-latest }
+          - { name: windows-standalone, os: windows-latest }
+          - { name: windows-msi, os: windows-latest }
+          - { name: linux-standalone-x86_64, os: ubuntu-latest }
+          - { name: linux-deb, os: ubuntu-latest }
+          - { name: linux-rpm, os: ubuntu-latest }
+          - { name: linux-standalone-aarch64, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      - name: Install and run
+        shell: bash
+        run: |
+          set -euxo pipefail
+          VERSION="${TAG#v}"
+          base="https://github.com/${{ github.repository }}/releases/download/${TAG}"
+          expect() { out="$("$@")"; echo "$out"; echo "$out" | grep -q "$VERSION"; }
+          case "${{ matrix.name }}" in
+            macos-cask)
+              brew tap Mearman/tilefs "https://github.com/${{ github.repository }}"
+              brew install --cask Mearman/tilefs/tilefs
+              expect tilefs --version ;;
+            macos-standalone)
+              curl -fsSLo tilefs "$base/tilefs-${VERSION}-macos-universal"; chmod +x tilefs
+              file tilefs; lipo -archs tilefs; codesign --verify --verbose=2 tilefs
+              expect ./tilefs --version ;;
+            macos-pkg)
+              curl -fsSLO "$base/tilefs-${VERSION}-macos-universal.pkg"
+              sudo installer -pkg "tilefs-${VERSION}-macos-universal.pkg" -target /
+              expect /usr/local/bin/tilefs --version ;;
+            windows-scoop)
+              powershell -NoProfile -Command "iwr -useb get.scoop.sh -outfile install.ps1; .\\install.ps1 -RunAsAdmin; \$env:PATH += ';' + \$env:USERPROFILE + '\\scoop\\shims'; scoop bucket add tilefs https://github.com/${{ github.repository }}; scoop install tilefs; tilefs --version" | tee out.txt
+              grep -q "$VERSION" out.txt ;;
+            windows-standalone)
+              curl -fsSLo tilefs.exe "$base/tilefs-${VERSION}-windows-x86_64.exe"
+              expect ./tilefs.exe --version ;;
+            windows-msi)
+              curl -fsSLO "$base/tilefs-${VERSION}-windows-x86_64.msi"
+              msiexec //i "tilefs-${VERSION}-windows-x86_64.msi" //qn //norestart
+              expect "/c/Program Files/tilefs/bin/tilefs.exe" --version ;;
+            linux-standalone-x86_64|linux-standalone-aarch64)
+              arch="${{ matrix.name }}"; arch="${arch##*-}"
+              curl -fsSLo tilefs "$base/tilefs-${VERSION}-linux-${arch}"; chmod +x tilefs
+              ldd ./tilefs 2>&1 | grep -E "statically linked|not a dynamic"
+              expect ./tilefs --version ;;
+            linux-deb)
+              curl -fsSLO "$base/tilefs-${VERSION}-linux-x86_64.deb"
+              sudo apt-get install -y "./tilefs-${VERSION}-linux-x86_64.deb"
+              expect tilefs --version ;;
+            linux-rpm)
+              curl -fsSLO "$base/tilefs-${VERSION}-linux-x86_64.rpm"
+              docker run --rm -v "$PWD:/pkg" fedora:latest sh -c "dnf install -y /pkg/tilefs-${VERSION}-linux-x86_64.rpm >/dev/null && tilefs --version" | tee out.txt
+              grep -q "$VERSION" out.txt ;;
+          esac
