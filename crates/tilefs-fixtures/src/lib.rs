@@ -95,7 +95,7 @@ pub fn lock_directory(root: &Path) -> io::Result<PathBuf> {
     let locked = root.join("locked");
     std::fs::create_dir(&locked)?;
     std::fs::write(locked.join("hidden"), b"x")?;
-    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0))?;
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))?;
     Ok(locked)
 }
 
