@@ -1,0 +1,26 @@
+{
+  "version": "0.1.0",
+  "description": "Disk usage that adds up: scan, rank and reconcile a directory tree against its volume",
+  "homepage": "https://github.com/Mearman/tilefs",
+  "license": "MIT OR Apache-2.0",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/Mearman/tilefs/releases/download/v0.1.0/tilefs-0.1.0-windows-x86_64.zip",
+      "hash": "67a4d1bd9d6089db7bc6bbe4a26f9f897c88ffa34ef5262ae32214e998eb135f"
+    }
+  },
+  "bin": "tilefs.exe",
+  "checkver": {
+    "github": "https://github.com/Mearman/tilefs"
+  },
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/Mearman/tilefs/releases/download/v$version/tilefs-$version-windows-x86_64.zip"
+      }
+    },
+    "hash": {
+      "url": "https://github.com/Mearman/tilefs/releases/download/v$version/SHA256SUMS"
+    }
+  }
+}
