@@ -107,6 +107,14 @@ impl Walker for BulkWalker {
         Ok(std::fs::symlink_metadata(path)?.dev())
     }
 
+    fn stat(&self, path: &Path) -> io::Result<RawEntry> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        Ok(crate::walker::entry_from_metadata(
+            Vec::new(),
+            &std::fs::symlink_metadata(path)?,
+        ))
+    }
+
     fn syscalls(&self) -> u64 {
         self.calls.load(Ordering::Relaxed)
     }

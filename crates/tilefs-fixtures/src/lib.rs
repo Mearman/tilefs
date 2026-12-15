@@ -108,3 +108,40 @@ pub fn unlock(dir: &Path) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755))
 }
+
+/// Sets a directory's modification time. Needed because creating or changing entries stamps a
+/// directory with the current time, which a rescan cannot yet trust (see the racy window in the
+/// store), so tests move it into the past once the tree is built.
+///
+/// # Errors
+/// Any I/O error while opening the directory or setting the time.
+pub fn set_dir_mtime(dir: &Path, when: std::time::SystemTime) -> io::Result<()> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_BACKUP_SEMANTICS: required to open a directory handle.
+        opts.custom_flags(0x0200_0000).write(true);
+    }
+    opts.open(dir)?.set_modified(when)
+}
+
+/// Moves the mtime of `root` and every directory below it `seconds` into the past.
+///
+/// # Errors
+/// Any I/O error while listing directories or setting times.
+pub fn age_tree(root: &Path, seconds: u64) -> io::Result<()> {
+    let when = std::time::SystemTime::now() - std::time::Duration::from_secs(seconds);
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for e in std::fs::read_dir(&dir)? {
+            let e = e?;
+            if e.file_type()?.is_dir() {
+                stack.push(e.path());
+            }
+        }
+        set_dir_mtime(&dir, when)?;
+    }
+    Ok(())
+}

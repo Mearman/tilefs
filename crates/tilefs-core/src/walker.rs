@@ -15,6 +15,9 @@ pub trait Walker: Send + Sync {
     /// The device id of `path` (the filesystem it is on), without following a final symlink.
     fn device_of(&self, path: &Path) -> io::Result<u64>;
 
+    /// Metadata of `path` itself (never following a final symlink) as an entry with an empty name.
+    fn stat(&self, path: &Path) -> io::Result<RawEntry>;
+
     /// Total system calls made through this walker so far (the unit scans report work in).
     fn syscalls(&self) -> u64;
 }
@@ -90,6 +93,14 @@ impl Walker for PortableWalker {
         device_id(&std::fs::symlink_metadata(path)?)
     }
 
+    fn stat(&self, path: &Path) -> io::Result<RawEntry> {
+        self.bump(1);
+        Ok(entry_from_metadata(
+            Vec::new(),
+            &std::fs::symlink_metadata(path)?,
+        ))
+    }
+
     fn syscalls(&self) -> u64 {
         self.calls.load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -108,7 +119,7 @@ fn device_id(_md: &std::fs::Metadata) -> io::Result<u64> {
 }
 
 #[cfg(unix)]
-fn entry_from_metadata(name: Vec<u8>, md: &std::fs::Metadata) -> RawEntry {
+pub(crate) fn entry_from_metadata(name: Vec<u8>, md: &std::fs::Metadata) -> RawEntry {
     use std::os::unix::fs::MetadataExt;
     let ft = md.file_type();
     let kind = if ft.is_dir() {
@@ -138,7 +149,7 @@ fn entry_from_metadata(name: Vec<u8>, md: &std::fs::Metadata) -> RawEntry {
 }
 
 #[cfg(not(unix))]
-fn entry_from_metadata(name: Vec<u8>, md: &std::fs::Metadata) -> RawEntry {
+pub(crate) fn entry_from_metadata(name: Vec<u8>, md: &std::fs::Metadata) -> RawEntry {
     let ft = md.file_type();
     let kind = if ft.is_dir() {
         Kind::Dir

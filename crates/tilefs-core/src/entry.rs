@@ -37,7 +37,7 @@ impl EntryFlags {
 /// `name` is raw bytes (`OsStr` bytes on Unix, WTF-8 on Windows) so snapshots move between
 /// platforms. `dev` and `id` identify the object for hard-link and mount-boundary decisions.
 /// `error` carries the platform error code when the entry's own metadata could not be read.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RawEntry {
     pub name: Vec<u8>,
     pub kind: Kind,

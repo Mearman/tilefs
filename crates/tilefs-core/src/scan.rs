@@ -1,6 +1,7 @@
 //! Parallel scan: workers read directories, one builder thread owns the tree.
 
 use crate::entry::{EntryFlags, Kind, RawEntry};
+use crate::store::{Load, STORE_VERSION, Segment, Store};
 use crate::tree::{NodeId, NodeInit, Tree};
 use crate::walker::Walker;
 use crossbeam_channel::{Sender, unbounded};
@@ -36,10 +37,66 @@ pub struct Unreadable {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScanStats {
     pub entries: u64,
+    /// Directories listed through the walker.
     pub directories_read: u64,
+    /// Directories whose stored listing was reused after a stat showed them unchanged.
+    pub directories_reused: u64,
+    /// Directories taken from the store without any filesystem call (outside the rescan scope).
+    pub directories_frozen: u64,
+    /// `stat` calls made only to validate a stored listing or read a directory's own mtime.
+    pub directories_stat_checked: u64,
+    /// Segments written because a listing or mtime changed.
+    pub segments_written: u64,
+    /// Segments that failed their checksum and were treated as missing.
+    pub segments_corrupt: u64,
+    /// Segments deleted because their directory no longer exists.
+    pub segments_removed: u64,
     pub syscalls: u64,
     pub mount_points_skipped: u64,
     pub hard_link_duplicates: u64,
+}
+
+/// How a rescan decides that a stored directory listing is still true.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Trust a directory's mtime: exact for structure (entries added, removed or renamed), may
+    /// miss a file that grew in place, because that does not change its directory's mtime.
+    Fast,
+    /// List every directory and compare: sees in-place growth, costs a listing per directory.
+    Exact,
+}
+
+/// Which directories a rescan revalidates; the rest come from the store untouched.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Scope {
+    /// The whole tree.
+    All,
+    /// This directory and everything below it, as a path relative to the scan root in name bytes
+    /// joined by `/` (empty for the root).
+    Under(Vec<u8>),
+    /// Nothing: assemble the tree from the store without touching the filesystem.
+    Nothing,
+}
+
+impl Scope {
+    fn contains(&self, rel: &[u8]) -> bool {
+        match self {
+            Scope::All => true,
+            Scope::Nothing => false,
+            Scope::Under(s) => {
+                s.is_empty()
+                    || rel == s.as_slice()
+                    || (rel.starts_with(s) && rel.get(s.len()) == Some(&b'/'))
+            }
+        }
+    }
+}
+
+/// A scan backed by a [`Store`]: unchanged directories are reused, changed ones rewritten.
+pub struct Incremental<'a> {
+    pub store: &'a Store,
+    pub mode: Mode,
+    pub scope: Scope,
 }
 
 pub struct Scan {
@@ -48,13 +105,139 @@ pub struct Scan {
     pub stats: ScanStats,
 }
 
-type Task = (NodeId, PathBuf);
-type Done = (NodeId, PathBuf, io::Result<Vec<RawEntry>>);
+type Task = (NodeId, PathBuf, Vec<u8>);
 
-fn worker(walker: &dyn Walker, tasks: &crossbeam_channel::Receiver<Task>, done: &Sender<Done>) {
-    while let Ok((id, path)) = tasks.recv() {
-        let result = walker.read_dir(&path);
-        if done.send((id, path, result)).is_err() {
+enum How {
+    Read,
+    Reused,
+    Frozen,
+}
+
+struct Outcome {
+    result: io::Result<Vec<RawEntry>>,
+    how: How,
+    stat_checks: u64,
+    wrote: bool,
+    corrupt: bool,
+    store_error: Option<io::Error>,
+}
+
+type Done = (NodeId, PathBuf, Vec<u8>, Outcome);
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+fn read_sorted(walker: &dyn Walker, path: &Path) -> io::Result<Vec<RawEntry>> {
+    let mut entries = walker.read_dir(path)?;
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(entries)
+}
+
+fn outcome(result: io::Result<Vec<RawEntry>>, how: How) -> Outcome {
+    Outcome {
+        result,
+        how,
+        stat_checks: 0,
+        wrote: false,
+        corrupt: false,
+        store_error: None,
+    }
+}
+
+/// Produces one directory's entries, from the store when its record proves them current.
+fn process(walker: &dyn Walker, inc: Option<&Incremental>, path: &Path, rel: &[u8]) -> Outcome {
+    let Some(inc) = inc else {
+        return outcome(read_sorted(walker, path), How::Read);
+    };
+    let stored = inc.store.load(rel);
+    let corrupt = matches!(stored, Load::Corrupt);
+    let found = match stored {
+        Load::Found(seg) => Some(seg),
+        _ => None,
+    };
+    let mut out = if !inc.scope.contains(rel) {
+        match &found {
+            Some(seg) => {
+                return Outcome {
+                    corrupt,
+                    ..outcome(Ok(seg.entries.clone()), How::Frozen)
+                };
+            }
+            None if inc.scope == Scope::Nothing => {
+                return Outcome {
+                    corrupt,
+                    ..outcome(Err(io::Error::other("directory not in store")), How::Frozen)
+                };
+            }
+            None => outcome(Ok(Vec::new()), How::Read),
+        }
+    } else {
+        outcome(Ok(Vec::new()), How::Read)
+    };
+    out.corrupt = corrupt;
+    let stat = match walker.stat(path) {
+        Ok(st) => st,
+        Err(e) => {
+            return Outcome {
+                result: Err(e),
+                ..out
+            };
+        }
+    };
+    out.stat_checks = 1;
+    if let Some(seg) = &found
+        && inc.mode == Mode::Fast
+        && seg.trustworthy()
+        && seg.dir_mtime == stat.mtime
+    {
+        out.result = Ok(found.expect("matched Some above").entries);
+        out.how = How::Reused;
+        return out;
+    }
+    let scanned_at = now_secs();
+    let entries = match read_sorted(walker, path) {
+        Ok(e) => e,
+        Err(e) => {
+            return Outcome {
+                result: Err(e),
+                ..out
+            };
+        }
+    };
+    let unchanged = found
+        .as_ref()
+        .is_some_and(|seg| seg.entries == entries && seg.dir_mtime == stat.mtime);
+    if !unchanged {
+        let seg = Segment {
+            store_version: STORE_VERSION,
+            rel: rel.to_vec(),
+            dir_mtime: stat.mtime,
+            scanned_at,
+            entries,
+        };
+        match inc.store.save(&seg) {
+            Ok(()) => out.wrote = true,
+            Err(e) => out.store_error = Some(e),
+        }
+        out.result = Ok(seg.entries);
+    } else {
+        out.result = Ok(entries);
+    }
+    out
+}
+
+fn worker(
+    walker: &dyn Walker,
+    inc: Option<&Incremental>,
+    tasks: &crossbeam_channel::Receiver<Task>,
+    done: &Sender<Done>,
+) {
+    while let Ok((id, path, rel)) = tasks.recv() {
+        let out = process(walker, inc, &path, &rel);
+        if done.send((id, path, rel, out)).is_err() {
             return;
         }
     }
@@ -70,7 +253,36 @@ fn worker(walker: &dyn Walker, tasks: &crossbeam_channel::Receiver<Task>, done: 
 /// Fails only when `root` itself cannot be examined; every deeper failure is returned in
 /// [`Scan::unreadable`].
 pub fn scan(walker: &dyn Walker, root: &Path, opts: &ScanOptions) -> io::Result<Scan> {
-    let root_dev = walker.device_of(root)?;
+    run(walker, root, opts, None)
+}
+
+/// Scans `root` through a store, reusing what is still true and rewriting what changed.
+///
+/// With [`Scope::All`] and no store failure, segments of directories that no longer exist are
+/// removed.
+///
+/// # Errors
+/// As [`scan`], and any failure to write the store.
+pub fn scan_incremental(
+    walker: &dyn Walker,
+    root: &Path,
+    opts: &ScanOptions,
+    inc: &Incremental,
+) -> io::Result<Scan> {
+    run(walker, root, opts, Some(inc))
+}
+
+fn run(
+    walker: &dyn Walker,
+    root: &Path,
+    opts: &ScanOptions,
+    inc: Option<&Incremental>,
+) -> io::Result<Scan> {
+    let root_dev = if inc.is_some_and(|i| i.scope == Scope::Nothing) {
+        0
+    } else {
+        walker.device_of(root)?
+    };
     let mut tree = Tree::default();
     let root_name = root.as_os_str().to_string_lossy().into_owned();
     tree.push(
@@ -89,11 +301,13 @@ pub fn scan(walker: &dyn Walker, root: &Path, opts: &ScanOptions) -> io::Result<
     let mut unreadable = Vec::new();
     let mut stats = ScanStats::default();
     let mut link_keys: HashMap<NodeId, (u64, u64)> = HashMap::new();
+    let mut live: HashSet<Vec<u8>> = HashSet::new();
+    let mut store_error: Option<io::Error> = None;
 
     let (task_tx, task_rx) = unbounded::<Task>();
     let (done_tx, done_rx) = unbounded::<Done>();
     task_tx
-        .send((Tree::ROOT, root.to_path_buf()))
+        .send((Tree::ROOT, root.to_path_buf(), Vec::new()))
         .expect("receiver alive");
     let mut outstanding = 1usize;
 
@@ -102,14 +316,14 @@ pub fn scan(walker: &dyn Walker, root: &Path, opts: &ScanOptions) -> io::Result<
             .map(|_| {
                 let rx = task_rx.clone();
                 let tx = done_tx.clone();
-                s.spawn(move || worker(walker, &rx, &tx))
+                s.spawn(move || worker(walker, inc, &rx, &tx))
             })
             .collect();
         drop(done_tx);
         while outstanding > 0 {
             // A worker that panicked never reports its task, so a plain `recv` would wait
             // forever: poll, and fail loudly as soon as any worker has exited early.
-            let (id, path, result) = loop {
+            let (id, path, rel, out) = loop {
                 match done_rx.recv_timeout(std::time::Duration::from_millis(200)) {
                     Ok(done) => break done,
                     Err(_) => assert!(
@@ -119,8 +333,19 @@ pub fn scan(walker: &dyn Walker, root: &Path, opts: &ScanOptions) -> io::Result<
                 }
             };
             outstanding -= 1;
-            stats.directories_read += 1;
-            let mut entries = match result {
+            match out.how {
+                How::Read => stats.directories_read += 1,
+                How::Reused => stats.directories_reused += 1,
+                How::Frozen => stats.directories_frozen += 1,
+            }
+            stats.directories_stat_checked += out.stat_checks;
+            stats.segments_written += u64::from(out.wrote);
+            stats.segments_corrupt += u64::from(out.corrupt);
+            if store_error.is_none() {
+                store_error = out.store_error;
+            }
+            live.insert(rel.clone());
+            let entries = match out.result {
                 Ok(e) => e,
                 Err(e) => {
                     unreadable.push(Unreadable {
@@ -130,7 +355,6 @@ pub fn scan(walker: &dyn Walker, root: &Path, opts: &ScanOptions) -> io::Result<
                     continue;
                 }
             };
-            entries.sort_by(|a, b| a.name.cmp(&b.name));
             let first = NodeId::try_from(tree.nodes.len()).expect("more than u32::MAX entries");
             for e in &entries {
                 if let Some(code) = e.error {
@@ -144,7 +368,7 @@ pub fn scan(walker: &dyn Walker, root: &Path, opts: &ScanOptions) -> io::Result<
                     if flags.has(EntryFlags::FIRMLINK) {
                         allowed.insert(e.dev);
                         true
-                    } else if opts.cross_filesystems || allowed.contains(&e.dev) {
+                    } else if opts.cross_filesystems || allowed.contains(&e.dev) || root_dev == 0 {
                         true
                     } else {
                         flags.0 |= EntryFlags::MOUNT_SKIPPED;
@@ -152,8 +376,11 @@ pub fn scan(walker: &dyn Walker, root: &Path, opts: &ScanOptions) -> io::Result<
                         false
                     }
                 };
-                let dataless = flags.has(EntryFlags::DATALESS);
-                let physical = if dataless { 0 } else { e.physical };
+                let physical = if flags.has(EntryFlags::DATALESS) {
+                    0
+                } else {
+                    e.physical
+                };
                 let nid = tree.push(
                     &e.name,
                     id,
@@ -170,8 +397,13 @@ pub fn scan(walker: &dyn Walker, root: &Path, opts: &ScanOptions) -> io::Result<
                 }
                 if descend {
                     outstanding += 1;
+                    let mut child_rel = rel.clone();
+                    if !child_rel.is_empty() {
+                        child_rel.push(b'/');
+                    }
+                    child_rel.extend_from_slice(&e.name);
                     task_tx
-                        .send((nid, path.join(os_name(&e.name))))
+                        .send((nid, path.join(os_name(&e.name)), child_rel))
                         .expect("workers alive");
                 }
             }
@@ -183,6 +415,14 @@ pub fn scan(walker: &dyn Walker, root: &Path, opts: &ScanOptions) -> io::Result<
         drop(task_tx);
     });
 
+    if let Some(e) = store_error {
+        return Err(e);
+    }
+    if let Some(inc) = inc
+        && inc.scope == Scope::All
+    {
+        stats.segments_removed = inc.store.retain(&live)?;
+    }
     stats.hard_link_duplicates = dedupe_hard_links(&mut tree, &link_keys);
     tree.finish();
     unreadable.sort_by(|a, b| a.path.cmp(&b.path));
