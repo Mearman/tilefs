@@ -113,7 +113,8 @@ jobs:
           # Standalone: statically linked, runs on any distribution with no installer.
           cp "target/${{ matrix.target }}/release/tilefs" "dist/tilefs-${VERSION}-linux-${{ matrix.arch }}"
           chmod 755 "dist/tilefs-${VERSION}-linux-${{ matrix.arch }}"
-          if ldd "dist/tilefs-${VERSION}-linux-${{ matrix.arch }}" 2>&1 | grep -qv "not a dynamic"; then echo "binary is not static"; ldd "dist/tilefs-${VERSION}-linux-${{ matrix.arch }}"; exit 1; fi
+          # ldd says "statically linked" or "not a dynamic executable" for a static musl binary.
+          if ! ldd "dist/tilefs-${VERSION}-linux-${{ matrix.arch }}" 2>&1 | grep -qE "statically linked|not a dynamic"; then echo "binary is not static"; ldd "dist/tilefs-${VERSION}-linux-${{ matrix.arch }}"; exit 1; fi
       - name: Windows installers
         if: matrix.kind == 'windows'
         shell: pwsh
@@ -123,7 +124,7 @@ jobs:
           Copy-Item "target/${{ matrix.target }}/release/tilefs.exe" "dist/tilefs-$env:VERSION-windows-${{ matrix.arch }}.exe"
           choco install wixtoolset --no-progress -y
           $wix = (Get-ChildItem "C:\Program Files (x86)\WiX Toolset*\bin" | Select-Object -First 1).FullName
-          & "$wix\candle.exe" -nologo -dVersion="$env:VERSION" -dExe="target/${{ matrix.target }}/release/tilefs.exe" -out wix/main.wixobj wix/main.wxs
+          & "$wix\candle.exe" -nologo -arch x64 -dVersion="$env:VERSION" -dExe="target/${{ matrix.target }}/release/tilefs.exe" -out wix/main.wixobj wix/main.wxs
           & "$wix\light.exe" -nologo -out "dist/tilefs-$env:VERSION-windows-${{ matrix.arch }}.msi" wix/main.wixobj
       - uses: actions/upload-artifact@v4
         if: matrix.kind != 'macos'
