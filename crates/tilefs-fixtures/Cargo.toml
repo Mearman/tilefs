@@ -1,0 +1,15 @@
+[package]
+name = "tilefs-fixtures"
+description = "Deterministic seeded filesystem fixture generator for tilefs tests and benchmarks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+libc.workspace = true
+
+[lints]
+workspace = true

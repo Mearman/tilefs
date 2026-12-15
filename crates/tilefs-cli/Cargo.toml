@@ -1,0 +1,26 @@
+[package]
+name = "tilefs-cli"
+description = "Command line interface for tilefs: scan, top, dirs and report with JSON output"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "tilefs"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+clap_complete.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tilefs-core.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tilefs-fixtures.workspace = true
+
+[lints]
+workspace = true

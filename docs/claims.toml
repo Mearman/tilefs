@@ -1,0 +1,33 @@
+# Every capability the README claims for tilefs, mapped to the test that proves it.
+# A claim with status "planned" names the milestone that delivers it and is shown as planned.
+# `just check-claims` fails when a "shipped" claim names no test or a test that does not exist.
+
+[[claim]]
+id = "physical-size-hard-links-once"
+status = "shipped"
+test = "crates/tilefs-core/tests/scan.rs::hard_link_counted_once"
+
+[[claim]]
+id = "unreadable-paths-as-data"
+status = "shipped"
+test = "crates/tilefs-core/tests/scan.rs::unreadable_directory_is_reported"
+
+[[claim]]
+id = "json-and-exit-codes"
+status = "shipped"
+test = "crates/tilefs-cli/tests/cli.rs::exit_code_3_when_unreadable"
+
+[[claim]]
+id = "reconciles-to-volume-used"
+status = "shipped"
+test = "crates/tilefs-cli/tests/cli.rs::report_has_reconciliation"
+
+[[claim]]
+id = "persistent-store-and-cheap-rescans"
+status = "planned"
+milestone = 2
+
+[[claim]]
+id = "treemap-tui"
+status = "planned"
+milestone = 3

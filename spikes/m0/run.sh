@@ -10,10 +10,9 @@ OUT="$W/results"
 mkdir -p "$OUT"
 cargo build --release --manifest-path "$W/Cargo.toml" 2>&1 | tail -2
 S="$W/target/release/tilefs-spike-m0"
-rm -rf "$FIX"
-"$S" gen "$FIX" "$SEED" "$FILES" | tee "$OUT/gen.json"
+if [ ! -d "$FIX" ]; then "$S" gen "$FIX" "$SEED" "$FILES" | tee "$OUT/gen.json"; fi
 # Remove the unreadable directory's mode restriction at the end (cleanup), not before scanning.
-CARGO_INSTALL_ROOT="$W/tools" cargo install --locked dua-cli dust 2>&1 | tail -2
+for crate in dua-cli du-dust; do CARGO_INSTALL_ROOT="$W/tools" cargo install --locked "$crate" 2>&1 | tail -1; done
 export PATH="$W/tools/bin:$PATH"
 { echo "{\"host\":\"$(hostname -s)\",\"os\":\"$(sw_vers -productVersion 2>/dev/null || uname -sr)\",\"cpus\":$(sysctl -n hw.ncpu),\"files_requested\":$FILES,\"seed\":$SEED}"; } > "$OUT/env.json"
 "$S" dirprobe "$FIX" | tee "$OUT/dirprobe.json"
