@@ -1,0 +1,188 @@
+name: release
+
+# Every merge to main updates a release pull request (release-plz); merging that pull request
+# tags the release, which builds the installers, publishes them with checksums and rewrites the
+# Homebrew cask and Scoop manifest from those checksums.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Rebuild the installers for an existing tag (for example v0.1.0)"
+        required: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.96.0"
+      - uses: release-plz/action@v0.5
+        id: release
+        if: ${{ !inputs.tag }}
+        with:
+          command: release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: release-plz/action@v0.5
+        if: ${{ !inputs.tag }}
+        with:
+          command: release-pr
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - id: tag
+        run: |
+          if [ -n "${{ inputs.tag }}" ]; then
+            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=$(echo '${{ steps.release.outputs.releases }}' | jq -r '.[0].tag // empty')" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.tag != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, target: aarch64-apple-darwin, kind: macos }
+          - { os: macos-latest, target: x86_64-apple-darwin, kind: macos }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, kind: linux, arch: x86_64 }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, kind: linux, arch: aarch64 }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, kind: windows, arch: x86_64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.tag }}
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.96.0"
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+      - name: Version
+        shell: bash
+        run: echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+      - name: Build
+        run: cargo build --release --locked -p tilefs-cli --target ${{ matrix.target }}
+      - name: Stage the binary
+        shell: bash
+        run: |
+          mkdir -p dist stage
+          ext=""; [ "${{ matrix.kind }}" = windows ] && ext=".exe"
+          cp "target/${{ matrix.target }}/release/tilefs$ext" "stage/tilefs-${{ matrix.target }}$ext"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-${{ matrix.target }}
+          path: stage/*
+
+      - name: Linux packages
+        if: matrix.kind == 'linux'
+        shell: bash
+        run: |
+          cargo install --locked cargo-deb cargo-generate-rpm
+          mkdir -p target/release && cp "target/${{ matrix.target }}/release/tilefs" target/release/tilefs
+          cargo deb -p tilefs-cli --no-build --no-strip --target ${{ matrix.target }} -o "dist/tilefs-${VERSION}-linux-${{ matrix.arch }}.deb"
+          cargo generate-rpm -p crates/tilefs-cli --target ${{ matrix.target }} -o "dist/tilefs-${VERSION}-linux-${{ matrix.arch }}.rpm"
+          tar -C "target/${{ matrix.target }}/release" -czf "dist/tilefs-${VERSION}-linux-${{ matrix.arch }}.tar.gz" tilefs
+      - name: Windows installers
+        if: matrix.kind == 'windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path "target/${{ matrix.target }}/release/tilefs.exe" -DestinationPath "dist/tilefs-$env:VERSION-windows-${{ matrix.arch }}.zip"
+          choco install wixtoolset --no-progress -y
+          $wix = (Get-ChildItem "C:\Program Files (x86)\WiX Toolset*\bin" | Select-Object -First 1).FullName
+          & "$wix\candle.exe" -nologo -dVersion="$env:VERSION" -dExe="target/${{ matrix.target }}/release/tilefs.exe" -out wix/main.wixobj wix/main.wxs
+          & "$wix\light.exe" -nologo -out "dist/tilefs-$env:VERSION-windows-${{ matrix.arch }}.msi" wix/main.wixobj
+      - uses: actions/upload-artifact@v4
+        if: matrix.kind != 'macos'
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*
+
+  macos-universal:
+    needs: [plan, build]
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.tag }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bin-*-apple-darwin
+          merge-multiple: true
+          path: stage
+      - name: Universal binary, ad-hoc signature and installers
+        run: |
+          VERSION="${TAG#v}"
+          mkdir -p dist root/usr/local/bin dmg
+          lipo -create -output root/usr/local/bin/tilefs stage/tilefs-aarch64-apple-darwin stage/tilefs-x86_64-apple-darwin
+          chmod 755 root/usr/local/bin/tilefs
+          # Ad-hoc signature (no certificate): the binary is signed so Apple silicon will run it, but it is
+          # not notarised.
+          codesign --force --sign - --timestamp=none root/usr/local/bin/tilefs
+          codesign --verify --verbose=2 root/usr/local/bin/tilefs
+          tar -C root/usr/local/bin -czf "dist/tilefs-${VERSION}-macos-universal.tar.gz" tilefs
+          pkgbuild --root root --identifier dev.mearman.tilefs --version "$VERSION" --install-location / "dist/tilefs-${VERSION}-macos-universal.pkg"
+          cp root/usr/local/bin/tilefs dmg/tilefs
+          hdiutil create -volname "tilefs ${VERSION}" -srcfolder dmg -ov -format UDZO "dist/tilefs-${VERSION}-macos-universal.dmg"
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos-universal
+          path: dist/*
+
+  publish:
+    needs: [plan, macos-universal]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+      - name: Checksums and release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS && cd ..
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --generate-notes
+          gh release upload "$TAG" dist/* --clobber
+      - name: Update the cask and the Scoop manifest
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          python3 scripts/render_manifests.py "${TAG#v}" dist/SHA256SUMS
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/tilefs.rb bucket/tilefs.json
+          git diff --cached --quiet || git commit -m "chore: update the cask and Scoop manifest for ${TAG}"
+          git push origin HEAD:main

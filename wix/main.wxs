@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="windows-1252"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="tilefs" UpgradeCode="5D42C6BC-2633-4F78-8E76-6D187A2B69A5" Manufacturer="Joseph Mearman" Language="1033" Codepage="1252" Version="$(var.Version)">
+    <Package Id="*" Keywords="Installer" Description="tilefs" Manufacturer="Joseph Mearman" InstallerVersion="450" Languages="1033" Compressed="yes" InstallScope="perMachine" SummaryCodepage="1252" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of tilefs is already installed." />
+    <Media Id="1" Cabinet="media1.cab" EmbedCab="yes" DiskPrompt="CD-ROM #1" />
+    <Property Id="DiskPrompt" Value="tilefs Installation" />
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="APPLICATIONFOLDER" Name="tilefs">
+          <Directory Id="Bin" Name="bin">
+            <Component Id="Binary" Guid="C1410822-1C0F-41BA-B1EA-257BCFC425A8" Win64="yes">
+              <File Id="tilefs.exe" Name="tilefs.exe" DiskId="1" Source="$(var.Exe)" KeyPath="yes" />
+            </Component>
+            <Component Id="PathEntry" Guid="8C0D3E9A-5B7F-4D3B-9C55-2F1E7A6B4D10" Win64="yes">
+              <CreateFolder />
+              <Environment Id="PATH" Name="PATH" Value="[Bin]" Permanent="no" Part="last" Action="set" System="yes" />
+            </Component>
+          </Directory>
+        </Directory>
+      </Directory>
+    </Directory>
+    <Feature Id="Binaries" Title="tilefs" Level="1" Absent="disallow">
+      <ComponentRef Id="Binary" />
+      <ComponentRef Id="PathEntry" />
+    </Feature>
+  </Product>
+</Wix>

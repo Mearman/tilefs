@@ -1,0 +1,21 @@
+[workspace]
+# Releases are GitHub releases built by the release workflow; nothing goes to crates.io.
+publish = false
+semver_check = false
+git_release_enable = false
+git_tag_name = "v{{ version }}"
+
+[[package]]
+name = "tilefs-cli"
+release = true
+version_group = "workspace"
+
+[[package]]
+name = "tilefs-core"
+release = false
+version_group = "workspace"
+
+[[package]]
+name = "tilefs-fixtures"
+release = false
+version_group = "workspace"

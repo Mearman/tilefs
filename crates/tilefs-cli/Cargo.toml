@@ -24,3 +24,15 @@ tilefs-fixtures.workspace = true
 
 [lints]
 workspace = true
+
+[package.metadata.deb]
+name = "tilefs"
+section = "utils"
+priority = "optional"
+maintainer = "Joseph Mearman <joseph@mearman.co.uk>"
+extended-description = "Scans a directory tree, reports physical sizes with hard links counted once and reconciles the total against the volume's used space."
+assets = [["target/release/tilefs", "usr/bin/", "755"]]
+
+[package.metadata.generate-rpm]
+name = "tilefs"
+assets = [{ source = "target/release/tilefs", dest = "/usr/bin/tilefs", mode = "755" }]

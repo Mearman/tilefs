@@ -18,8 +18,11 @@ check-claims:
 
 # Proves the memoisation: with nothing changed, fmt, lint and test must all skip and the build must
 # find every compile unit fresh.
+check-manifests:
+    python3 scripts/check_manifests.py
+
 check-memo:
     MEMO_REQUIRE_SKIP=1 just fmt lint test
     python3 scripts/check_compiled.py
 
-gate: fmt lint test check-claims check-memo
+gate: fmt lint test check-claims check-manifests check-memo
