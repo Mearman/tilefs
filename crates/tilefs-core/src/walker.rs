@@ -120,11 +120,14 @@ fn entry_from_metadata(name: Vec<u8>, md: &std::fs::Metadata) -> RawEntry {
     } else {
         Kind::Other
     };
+    // Only regular files carry bytes: a directory's own size is metadata, not content, and the
+    // native walkers do not report it either.
+    let is_file = kind == Kind::File;
     RawEntry {
         name,
         kind,
-        physical: md.blocks() * 512,
-        logical: md.len(),
+        physical: if is_file { md.blocks() * 512 } else { 0 },
+        logical: if is_file { md.len() } else { 0 },
         dev: md.dev(),
         id: md.ino(),
         nlink: u32::try_from(md.nlink()).unwrap_or(u32::MAX),
@@ -151,8 +154,8 @@ fn entry_from_metadata(name: Vec<u8>, md: &std::fs::Metadata) -> RawEntry {
         kind,
         // std has no allocation size on this platform; the logical length is the portable
         // lower bound until the native Windows walker supplies AllocationSize.
-        physical: md.len(),
-        logical: md.len(),
+        physical: if kind == Kind::File { md.len() } else { 0 },
+        logical: if kind == Kind::File { md.len() } else { 0 },
         dev: 0,
         id: 0,
         nlink: 1,
