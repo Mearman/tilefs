@@ -1,7 +1,7 @@
 # Rendered by scripts/render_manifests.py from the release's SHA256SUMS. Do not edit by hand.
 cask "tilefs" do
-  version "0.1.0"
-  sha256 "cbd01fd693b8c87a1c61190f51b7c3c8922356ac8947b052b9b9d70d3ee0f77c"
+  version "0.1.1"
+  sha256 "bf9ae9e1e3af2a65901e789e479976a9ad466a2f34d12e67c77342eb9dd01f31"
 
   url "https://github.com/Mearman/tilefs/releases/download/v#{version}/tilefs-#{version}-macos-universal.tar.gz"
   name "tilefs"
