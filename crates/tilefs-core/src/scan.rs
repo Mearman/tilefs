@@ -98,14 +98,26 @@ pub fn scan(walker: &dyn Walker, root: &Path, opts: &ScanOptions) -> io::Result<
     let mut outstanding = 1usize;
 
     std::thread::scope(|s| {
-        for _ in 0..opts.threads.max(1) {
-            let rx = task_rx.clone();
-            let tx = done_tx.clone();
-            s.spawn(move || worker(walker, &rx, &tx));
-        }
+        let handles: Vec<_> = (0..opts.threads.max(1))
+            .map(|_| {
+                let rx = task_rx.clone();
+                let tx = done_tx.clone();
+                s.spawn(move || worker(walker, &rx, &tx))
+            })
+            .collect();
         drop(done_tx);
         while outstanding > 0 {
-            let (id, path, result) = done_rx.recv().expect("workers outlive outstanding tasks");
+            // A worker that panicked never reports its task, so a plain `recv` would wait
+            // forever: poll, and fail loudly as soon as any worker has exited early.
+            let (id, path, result) = loop {
+                match done_rx.recv_timeout(std::time::Duration::from_millis(200)) {
+                    Ok(done) => break done,
+                    Err(_) => assert!(
+                        handles.iter().all(|h| !h.is_finished()),
+                        "a scan worker exited while directories were outstanding"
+                    ),
+                }
+            };
             outstanding -= 1;
             stats.directories_read += 1;
             let mut entries = match result {

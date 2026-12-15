@@ -171,19 +171,60 @@ fn parse_record(rec: &[u8]) -> RawEntry {
     let _ret_dir = r.u32();
     let ret_file = r.u32();
     let _ret_fork = r.u32();
-    let error = r.u32();
-    let name_ref_at = r.off;
-    let name_off = r.u32() as i32;
-    let name_len = r.u32() as usize;
-    let dev = r.u32();
-    let objtype = r.u32();
-    let mtime_sec = r.i64();
-    let _mtime_nsec = r.i64();
-    let st_flags = r.u32();
-    let id = r.i64();
-    let nlink = r.u32();
-    let alloc = r.i64();
-    let data_len = r.i64();
+    let error = if ret_common & ATTR_CMN_ERROR != 0 {
+        r.u32()
+    } else {
+        0
+    };
+    let (mut name_ref_at, mut name_off, mut name_len) = (0, 0i32, 0usize);
+    if ret_common & ATTR_CMN_NAME != 0 {
+        r.align();
+        name_ref_at = r.off;
+        name_off = r.u32() as i32;
+        name_len = r.u32() as usize;
+    }
+    let dev = if ret_common & ATTR_CMN_DEVID != 0 {
+        r.u32()
+    } else {
+        0
+    };
+    let objtype = if ret_common & ATTR_CMN_OBJTYPE != 0 {
+        r.u32()
+    } else {
+        0
+    };
+    let mtime_sec = if ret_common & ATTR_CMN_MODTIME != 0 {
+        let sec = r.i64();
+        let _nsec = r.i64();
+        sec
+    } else {
+        0
+    };
+    let st_flags = if ret_common & ATTR_CMN_FLAGS != 0 {
+        r.u32()
+    } else {
+        0
+    };
+    let id = if ret_common & ATTR_CMN_FILEID != 0 {
+        r.i64()
+    } else {
+        0
+    };
+    let nlink = if ret_file & ATTR_FILE_LINKCOUNT != 0 {
+        r.u32()
+    } else {
+        1
+    };
+    let alloc = if ret_file & ATTR_FILE_ALLOCSIZE != 0 {
+        r.i64()
+    } else {
+        0
+    };
+    let data_len = if ret_file & ATTR_FILE_DATALENGTH != 0 {
+        r.i64()
+    } else {
+        0
+    };
 
     let name_start = (name_ref_at as isize + name_off as isize) as usize;
     let raw = &rec[name_start..name_start + name_len];
