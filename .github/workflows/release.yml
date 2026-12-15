@@ -113,8 +113,11 @@ jobs:
           # Standalone: statically linked, runs on any distribution with no installer.
           cp "target/${{ matrix.target }}/release/tilefs" "dist/tilefs-${VERSION}-linux-${{ matrix.arch }}"
           chmod 755 "dist/tilefs-${VERSION}-linux-${{ matrix.arch }}"
-          # ldd says "statically linked" or "not a dynamic executable" for a static musl binary.
-          if ! ldd "dist/tilefs-${VERSION}-linux-${{ matrix.arch }}" 2>&1 | grep -qE "statically linked|not a dynamic"; then echo "binary is not static"; ldd "dist/tilefs-${VERSION}-linux-${{ matrix.arch }}"; exit 1; fi
+          # ldd prints "statically linked" or "not a dynamic executable" for a static musl binary and
+          # exits non-zero for the latter, so read its output without letting pipefail see its status.
+          out="$(ldd "dist/tilefs-${VERSION}-linux-${{ matrix.arch }}" 2>&1 || true)"
+          echo "$out"
+          echo "$out" | grep -qE "statically linked|not a dynamic" || { echo "binary is not static"; exit 1; }
       - name: Windows installers
         if: matrix.kind == 'windows'
         shell: pwsh
@@ -253,7 +256,7 @@ jobs:
             linux-standalone-x86_64|linux-standalone-aarch64)
               arch="${{ matrix.name }}"; arch="${arch##*-}"
               curl -fsSLo tilefs "$base/tilefs-${VERSION}-linux-${arch}"; chmod +x tilefs
-              ldd ./tilefs 2>&1 | grep -E "statically linked|not a dynamic"
+              out="$(ldd ./tilefs 2>&1 || true)"; echo "$out"; echo "$out" | grep -qE "statically linked|not a dynamic"
               expect ./tilefs --version ;;
             linux-deb)
               curl -fsSLO "$base/tilefs-${VERSION}-linux-x86_64.deb"
