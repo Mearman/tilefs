@@ -5,8 +5,8 @@ use serde::Serialize;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use tilefs_core::{
-    Report, SCHEMA_VERSION, ScanOptions, native_walker, report, scan, top_dirs, top_files,
-    volume_usage,
+    Incremental, Mode, Report, SCHEMA_VERSION, ScanOptions, Scope, Store, diff, native_walker,
+    report, scan, scan_incremental, top_dirs, top_files, volume_usage,
 };
 
 /// Exit codes are part of the CLI contract.
@@ -63,6 +63,27 @@ enum Command {
     },
     /// Reconcile the scan against the volume's used space.
     Report(Common),
+    /// Scan through a store: reuse directory listings that are still true and rewrite those that changed.
+    Rescan {
+        #[command(flatten)]
+        common: Common,
+        /// Directory holding the store (created on first use).
+        #[arg(long)]
+        store: PathBuf,
+        /// List every directory instead of trusting its modification time; sees files that grew in place.
+        #[arg(long)]
+        exact: bool,
+        /// Revalidate only this directory and below, relative to the scan root; the rest comes from the store.
+        #[arg(long)]
+        only: Option<String>,
+    },
+    /// Files that differ by physical size between two stores.
+    Diff {
+        a: PathBuf,
+        b: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
     /// Print a shell completion script.
     Completions { shell: clap_complete::Shell },
 }
@@ -157,6 +178,13 @@ fn main() -> ExitCode {
                 Ok(())
             })
         }
+        Command::Rescan {
+            common,
+            store,
+            exact,
+            only,
+        } => rescan(&common, &store, exact, only.as_deref()),
+        Command::Diff { a, b, json } => diff_stores(&a, &b, json),
         Command::Top { common, count } => listing(&common, |s| top_files(&s.tree, count)),
         Command::Dirs { common, count } => listing(&common, |s| top_dirs(&s.tree, count)),
     };
@@ -190,4 +218,84 @@ fn listing(
         }
         Ok(())
     })
+}
+
+fn rescan(
+    common: &Common,
+    store: &std::path::Path,
+    exact: bool,
+    only: Option<&str>,
+) -> Result<u8, String> {
+    let walker = native_walker();
+    let mut opts = ScanOptions {
+        cross_filesystems: common.cross_filesystems,
+        ..ScanOptions::default()
+    };
+    if let Some(t) = common.threads {
+        opts.threads = t;
+    }
+    let st = Store::open(store, &common.path).map_err(|e| e.to_string())?;
+    let inc = Incremental {
+        store: &st,
+        mode: if exact { Mode::Exact } else { Mode::Fast },
+        scope: only.map_or(Scope::All, |rel| {
+            Scope::Under(rel.trim_matches('/').as_bytes().to_vec())
+        }),
+    };
+    let result = scan_incremental(walker.as_ref(), &common.path, &opts, &inc)
+        .map_err(|e| format!("cannot scan {}: {e}", common.path.display()))?;
+    let rep = report(&result, volume_usage(&common.path));
+    if common.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&rep).map_err(|e| e.to_string())?
+        );
+    } else {
+        print_summary(&rep);
+        let s = &rep.stats;
+        println!(
+            "reuse: {} reused, {} re-read, {} outside scope, {} stat-checked, {} segments written, {} removed, {} corrupt",
+            s.directories_reused,
+            s.directories_read,
+            s.directories_frozen,
+            s.directories_stat_checked,
+            s.segments_written,
+            s.segments_removed,
+            s.segments_corrupt
+        );
+    }
+    Ok(if result.unreadable.is_empty() {
+        exit::OK
+    } else {
+        exit::UNREADABLE
+    })
+}
+
+fn load(store: &std::path::Path) -> Result<tilefs_core::Scan, String> {
+    let (st, root) =
+        Store::open_existing(store).map_err(|e| format!("{}: {e}", store.display()))?;
+    let inc = Incremental {
+        store: &st,
+        mode: Mode::Fast,
+        scope: Scope::Nothing,
+    };
+    let walker = native_walker();
+    scan_incremental(walker.as_ref(), &root, &ScanOptions::default(), &inc)
+        .map_err(|e| e.to_string())
+}
+
+fn diff_stores(a: &std::path::Path, b: &std::path::Path, json: bool) -> Result<u8, String> {
+    let (sa, sb) = (load(a)?, load(b)?);
+    let changes = diff(&sa.tree, &sb.tree);
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&changes).map_err(|e| e.to_string())?
+        );
+    } else {
+        for c in &changes {
+            println!("{:?} {} {} -> {}", c.kind, c.path, c.before, c.after);
+        }
+    }
+    Ok(exit::OK)
 }

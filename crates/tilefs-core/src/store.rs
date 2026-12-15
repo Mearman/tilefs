@@ -103,6 +103,30 @@ impl Store {
         })
     }
 
+    /// Opens an existing store and returns it with the root it was built for.
+    ///
+    /// # Errors
+    /// Fails when `dir` holds no store, a different format version, or on I/O errors.
+    pub fn open_existing(dir: &Path) -> io::Result<(Self, PathBuf)> {
+        let have: Meta = serde_json::from_slice(&std::fs::read(dir.join("meta.json"))?)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        if have.store_version != STORE_VERSION {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "store format {} is not {}",
+                    have.store_version, STORE_VERSION
+                ),
+            ));
+        }
+        Ok((
+            Self {
+                dir: dir.to_path_buf(),
+            },
+            PathBuf::from(have.root),
+        ))
+    }
+
     fn path(&self, rel: &[u8]) -> PathBuf {
         let k = key(rel);
         self.dir.join("seg").join(&k[..2]).join(&k[2..])

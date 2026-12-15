@@ -23,9 +23,39 @@ status = "shipped"
 test = "crates/tilefs-cli/tests/cli.rs::report_has_reconciliation"
 
 [[claim]]
-id = "persistent-store-and-cheap-rescans"
+id = "no-change-rescan-checks-directories-not-entries"
+status = "shipped"
+test = "crates/tilefs-core/tests/rescan.rs::no_change_rescan_checks_directories_not_entries"
+
+[[claim]]
+id = "rescan-rereads-only-changed-directories"
+status = "shipped"
+test = "crates/tilefs-core/tests/rescan.rs::rescan_rereads_only_changed_directories"
+
+[[claim]]
+id = "subtree-rescan-at-any-level"
+status = "shipped"
+test = "crates/tilefs-core/tests/rescan.rs::subtree_rescan_leaves_other_directories_untouched"
+
+[[claim]]
+id = "incremental-equals-fresh-scan"
+status = "shipped"
+test = "crates/tilefs-core/tests/rescan.rs::incremental_result_equals_a_fresh_scan"
+
+[[claim]]
+id = "exact-mode-sees-in-place-growth"
+status = "shipped"
+test = "crates/tilefs-core/tests/rescan.rs::exact_sees_in_place_growth_that_fast_cannot"
+
+[[claim]]
+id = "persistent-store-diff-and-reuse-report-cli"
+status = "shipped"
+test = "crates/tilefs-cli/tests/cli.rs::rescan_reports_reuse_and_diff_lists_changes"
+
+[[claim]]
+id = "journal-driven-rescans-and-churn-scheduling"
 status = "planned"
-milestone = 2
+milestone = 5
 
 [[claim]]
 id = "treemap-tui"

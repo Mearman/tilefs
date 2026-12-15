@@ -14,7 +14,7 @@ The question is "what is on this disk, and does it add up to what the volume rep
 | [gdu](https://github.com/dundee/gdu) | no | JSON export | partly | no | no | SQLite or Badger | no | no | yes |
 | [diskonaut](https://github.com/imsnif/diskonaut) | yes (TUI) | no | no | no | no | no | no | no | yes |
 | [ncdu](https://dev.yorhel.nl/ncdu/jsonfmt) | no | JSON export | hard links via `nlink` | no | partly | JSON | no | no | yes |
-| tilefs | planned (TUI) | yes | yes | yes | yes | planned | planned | planned | yes |
+| tilefs | planned (TUI) | yes | yes | yes | yes | yes | yes (directory pruning; journals planned) | yes | yes |
 
 Rows marked planned are tracked in `docs/claims.toml`, which maps every capability tilefs claims for itself to the test that proves it, and CI fails when a claimed capability has no passing proof.
 
@@ -27,6 +27,8 @@ tilefs scan /path --json     # totals, reconciliation, unreadable paths
 tilefs top /path -c 20       # largest files by physical size
 tilefs dirs /path -c 20      # largest directories
 tilefs report /path          # reconcile against the volume
+tilefs rescan /path --store S [--exact] [--only REL]   # reuse what is still true, rewrite what changed
+tilefs diff A B              # files that differ between two stores
 ```
 
 Exit codes: 0 clean, 1 failure, 2 usage, 3 completed with unreadable paths.
