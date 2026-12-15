@@ -1,2 +1,6 @@
 target/
 .DS_Store
+spikes/m0/target/
+spikes/m0/fixture/
+spikes/m0/tools/
+spikes/m0/results/
