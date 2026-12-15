@@ -163,6 +163,7 @@ fn subtree_rescan_leaves_other_directories_untouched() {
 fn exact_sees_in_place_growth_that_fast_cannot() {
     let f = fx();
     let first = run(&f, Mode::Fast, Scope::All);
+    let before = std::fs::metadata(&f.dirs[2]).unwrap().modified().unwrap();
     let victim = f.dirs[2]
         .read_dir()
         .unwrap()
@@ -178,9 +179,9 @@ fn exact_sees_in_place_growth_that_fast_cannot() {
             .unwrap();
         h.write_all(&vec![1u8; 20_000]).unwrap();
     }
-    set_dir_mtime(&f.dirs[2], SystemTime::now() - Duration::from_secs(3600)).unwrap();
-    // The directory's mtime is back to what is stored, as if the file grew without any entry change.
-    age_tree(&f.root, 3600).unwrap();
+    // Put the directory's mtime back to exactly what is stored, as if the file grew without any
+    // entry change.
+    set_dir_mtime(&f.dirs[2], before).unwrap();
     let fast = run(&f, Mode::Fast, Scope::All);
     assert_eq!(
         fast.tree.node(Tree::ROOT).physical,
