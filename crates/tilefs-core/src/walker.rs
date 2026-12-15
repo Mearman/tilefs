@@ -99,102 +99,13 @@ impl Walker for PortableWalker {
         volume_id(path)
     }
 
-    fn stat(&self, path: &Path) -> io::Result<RawEntry>;
-
-    /// Total system calls made through this walker so far (the unit scans report work in).
-    fn syscalls(&self) -> u64;
-}
-
-/// The best walker for the platform this binary was built for.
-pub fn native_walker() -> Box<dyn Walker> {
-    #[cfg(target_os = "macos")]
-    {
-        Box::new(crate::macos::BulkWalker::default())
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Box::new(PortableWalker::default())
-    }
-}
-
-/// `std::fs` based walker that works on every platform, one `lstat` per entry.
-///
-/// It is the correctness oracle for the native walkers and the only walker on platforms
-/// without one.
-#[derive(Default)]
-pub struct PortableWalker {
-    calls: std::sync::atomic::AtomicU64,
-}
-
-impl PortableWalker {
-    fn bump(&self, n: u64) {
-        self.calls
-            .fetch_add(n, std::sync::atomic::Ordering::Relaxed);
-    }
-}
-
-#[cfg(unix)]
-fn name_bytes(n: &std::ffi::OsStr) -> Vec<u8> {
-    use std::os::unix::ffi::OsStrExt;
-    n.as_bytes().to_vec()
-}
-
-#[cfg(not(unix))]
-fn name_bytes(n: &std::ffi::OsStr) -> Vec<u8> {
-    n.to_string_lossy().into_owned().into_bytes()
-}
-
-impl Walker for PortableWalker {
-    fn read_dir(&self, dir: &Path) -> io::Result<Vec<RawEntry>> {
-        self.bump(2); // open and the first listing batch; later batches are not observable here
-        let mut out = Vec::new();
-        for entry in std::fs::read_dir(dir)? {
-            let entry = entry?;
-            let name = name_bytes(&entry.file_name());
-            self.bump(1);
-            match std::fs::symlink_metadata(entry.path()) {
-                Ok(md) => {
-                    #[allow(unused_mut)]
-                    let mut e = entry_from_metadata(name, &md);
-                    #[cfg(windows)]
-                    enrich(&entry.path(), &mut e);
-                    out.push(e);
-                }
-                Err(e) => out.push(RawEntry {
-                    name,
-                    kind: Kind::Other,
-                    physical: 0,
-                    logical: 0,
-                    dev: 0,
-                    id: 0,
-                    nlink: 1,
-                    flags: EntryFlags::default(),
-                    mtime: 0,
-                    error: Some(e.raw_os_error().unwrap_or(-1)),
-                }),
-            }
-        }
-        Ok(out)
-    }
-
-    fn device_of(&self, path: &Path) -> io::Result<u64> {
-        self.bump(1);
-        let md = std::fs::symlink_metadata(path)?;
-        #[cfg(windows)]
-        {
-            let _ = &md;
-            return Ok(win::info(path)?.volume);
-        }
-        #[cfg(not(windows))]
-        device_id(&md)
-    }
-
     fn stat(&self, path: &Path) -> io::Result<RawEntry> {
         self.bump(1);
-        Ok(entry_from_metadata(
-            Vec::new(),
-            &std::fs::symlink_metadata(path)?,
-        ))
+        #[allow(unused_mut)]
+        let mut e = entry_from_metadata(Vec::new(), &std::fs::symlink_metadata(path)?);
+        #[cfg(windows)]
+        enrich(path, &mut e);
+        Ok(e)
     }
 
     fn syscalls(&self) -> u64 {
@@ -250,9 +161,9 @@ pub(crate) fn entry_from_metadata(name: Vec<u8>, md: &std::fs::Metadata) -> RawE
 
 #[cfg(windows)]
 mod win {
-    //! NTFS identity and allocation: the calls `std` leaves unstable. Opening with backup
-    //! semantics lets directories open; opening the reparse point itself means a symlink or
-    //! junction is described, never followed.
+    //! NTFS identity and allocation, which `std` does not expose. Opening with backup semantics
+    //! lets directories open; opening the reparse point itself describes a symlink or junction
+    //! instead of following it.
     use std::io;
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
@@ -287,12 +198,8 @@ mod win {
             let mut st: FILE_STANDARD_INFO = std::mem::zeroed();
             let size =
                 u32::try_from(std::mem::size_of::<FILE_STANDARD_INFO>()).expect("small struct");
-            if GetFileInformationByHandleEx(
-                h.cast(),
-                FileStandardInfo,
-                (&mut st as *mut FILE_STANDARD_INFO).cast(),
-                size,
-            ) == 0
+            if GetFileInformationByHandleEx(h.cast(), FileStandardInfo, (&raw mut st).cast(), size)
+                == 0
             {
                 return Err(io::Error::last_os_error());
             }
@@ -302,6 +209,19 @@ mod win {
                 id: (u64::from(bh.nFileIndexHigh) << 32) | u64::from(bh.nFileIndexLow),
                 allocated: u64::try_from(st.AllocationSize).unwrap_or(0),
             })
+        }
+    }
+}
+
+/// Adds the NTFS identity, link count and allocation size `std` does not expose.
+#[cfg(windows)]
+fn enrich(path: &Path, e: &mut RawEntry) {
+    if let Ok(i) = win::info(path) {
+        e.dev = i.volume;
+        e.id = i.id;
+        if e.kind == Kind::File {
+            e.nlink = i.links;
+            e.physical = i.allocated;
         }
     }
 }
@@ -318,39 +238,22 @@ pub(crate) fn entry_from_metadata(name: Vec<u8>, md: &std::fs::Metadata) -> RawE
     } else {
         Kind::Other
     };
-    let is_file = kind == Kind::File;
     RawEntry {
         name,
         kind,
-        physical: if is_file { md.len() } else { 0 },
-        logical: if is_file { md.len() } else { 0 },
+        // std has no allocation size on this platform; the logical length is the portable
+        // lower bound until the native Windows walker supplies AllocationSize.
+        physical: if kind == Kind::File { md.len() } else { 0 },
+        logical: if kind == Kind::File { md.len() } else { 0 },
         dev: 0,
         id: 0,
         nlink: 1,
         flags: EntryFlags::default(),
-        mtime: windows_mtime(md),
+        mtime: md
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX)),
         error: None,
-    }
-}
-
-/// Seconds since the Unix epoch of the modification time.
-#[cfg(not(unix))]
-fn windows_mtime(md: &std::fs::Metadata) -> i64 {
-    md.modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
-}
-
-/// Adds the NTFS identity, link count and allocation size `std` does not expose.
-#[cfg(windows)]
-fn enrich(path: &Path, e: &mut RawEntry) {
-    if let Ok(i) = win::info(path) {
-        e.dev = i.volume;
-        e.id = i.id;
-        if e.kind == Kind::File {
-            e.nlink = i.links;
-            e.physical = i.allocated;
-        }
     }
 }
