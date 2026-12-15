@@ -75,8 +75,9 @@ fn no_change_rescan_checks_directories_not_entries() {
     assert_eq!(second.stats.directories_reused, dirs);
     assert_eq!(second.stats.directories_stat_checked, dirs);
     assert_eq!(second.stats.segments_written, 0);
-    // The walker is shared per run, so its count is this run's work: one stat per directory.
-    assert_eq!(second.stats.syscalls, dirs);
+    // The walker is new per run, so its count is this run's work: one stat per directory plus the
+    // one that identifies the root's filesystem. No entry is touched.
+    assert_eq!(second.stats.syscalls, dirs + 1);
     assert_eq!(
         first.tree.node(Tree::ROOT).physical,
         second.tree.node(Tree::ROOT).physical
