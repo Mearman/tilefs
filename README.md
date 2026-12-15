@@ -20,6 +20,15 @@ Rows marked planned are tracked in `docs/claims.toml`, which maps every capabili
 
 No tool both draws a treemap and runs headless, none reconciles its total to the volume's used space, and none is built to make repeat rescans cheaper. Use dua-cli if you want the fastest interactive list view today, and GrandPerspective if you want a native macOS GUI.
 
+## Install
+
+Each release attaches installers and standalone binaries with a `SHA256SUMS` file: a macOS pkg and dmg, Linux deb and rpm, a Windows msi, and a single executable per platform that runs with no installer (Linux binaries are statically linked). The macOS binary is signed ad hoc, not notarised.
+
+```sh
+brew tap Mearman/tilefs https://github.com/Mearman/tilefs && brew install --cask tilefs
+scoop bucket add tilefs https://github.com/Mearman/tilefs && scoop install tilefs
+```
+
 ## Use
 
 ```sh

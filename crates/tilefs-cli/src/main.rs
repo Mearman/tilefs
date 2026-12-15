@@ -21,7 +21,8 @@ mod exit {
 #[command(
     name = "tilefs",
     version,
-    about = "Disk usage that adds up: scan, rank and reconcile against the volume"
+    about = "Disk usage that adds up: scan, rank and reconcile against the volume",
+    after_help = "Project and releases: https://github.com/Mearman/tilefs"
 )]
 struct Cli {
     #[command(subcommand)]
