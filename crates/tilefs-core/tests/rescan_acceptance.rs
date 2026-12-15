@@ -143,30 +143,52 @@ fn validation_work_over_twenty_churn_rounds_never_grows() {
         for (i, d) in hot.iter().enumerate() {
             touch_dir(d, &format!("round-{round}-{i}"), &mut clock);
         }
+        // What re-reading the hot directories must cost this round: the portable walker pays two
+        // calls per listing and one per entry in it. Everything else the rescan does is one stat
+        // per directory plus the root's filesystem check.
+        let hot_reads: u64 = hot
+            .iter()
+            .map(|d| 2 + std::fs::read_dir(d).unwrap().count() as u64)
+            .sum();
         let r = rescan(&f, Mode::Fast);
         per_round.push((
             r.stats.directories_read,
             r.stats.directories_stat_checked,
             r.stats.syscalls,
+            hot_reads,
         ));
     }
-    // Only the churned directories are re-read, in every round, and the checking cost of the
-    // rest is one stat per directory in every round: nothing in the sequence grows.
-    for (read, stats, calls) in &per_round {
-        assert_eq!(*read as usize, hot.len());
-        assert_eq!(*stats, total);
-        assert!(
-            *calls <= per_round[0].2,
-            "validation work grew within the churn sequence"
+    for (read, stat_checks, calls, hot_reads) in &per_round {
+        assert_eq!(
+            *read as usize,
+            hot.len(),
+            "only the churned directories are re-read, every round"
+        );
+        assert_eq!(
+            *stat_checks, total,
+            "validating the rest costs one stat per directory, every round"
+        );
+        assert_eq!(
+            *calls,
+            total + 1 + hot_reads,
+            "no call beyond validation and the churned listings"
         );
     }
-    assert!(per_round.windows(2).all(|w| w[1].2 <= w[0].2));
-    // And every round is cheaper than the first full read of the tree.
+    // The validation share of the work (everything except re-reading what changed) is constant,
+    // hence non-increasing, over the sequence.
+    let validation: Vec<u64> = per_round
+        .iter()
+        .map(|(_, _, calls, hot_reads)| calls - hot_reads)
+        .collect();
+    assert!(
+        validation.windows(2).all(|w| w[1] <= w[0]),
+        "validation work grew: {validation:?}"
+    );
+    // A rescan is cheaper than the first read of the tree, and re-reads under half the directories.
     assert!(
         per_round[0].2 < first.stats.syscalls,
         "a rescan must cost fewer calls than the first scan"
     );
-    // The first scan also paid for every entry, the rescans for none.
     assert!(per_round.iter().all(|(read, ..)| *read < total / 2));
 }
 
