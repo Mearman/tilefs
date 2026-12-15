@@ -1,6 +1,8 @@
 [workspace]
 # Releases are GitHub releases built by the release workflow; nothing goes to crates.io.
 publish = false
+# Versions come from git tags: nothing is published to a registry, so there is no registry version to compare with.
+git_only = true
 semver_check = false
 git_release_enable = false
 git_tag_name = "v{{ version }}"
