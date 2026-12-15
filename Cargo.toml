@@ -4,15 +4,15 @@ members = ["crates/tilefs-core", "crates/tilefs-cli", "crates/tilefs-fixtures"]
 exclude = ["spikes/m0"]
 
 [workspace.package]
-version = "0.0.0"
+version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Mearman/tilefs"
 authors = ["Joseph Mearman <joseph@mearman.co.uk>"]
 
 [workspace.dependencies]
-tilefs-core = { path = "crates/tilefs-core", version = "0.0.0" }
-tilefs-fixtures = { path = "crates/tilefs-fixtures", version = "0.0.0" }
+tilefs-core = { path = "crates/tilefs-core", version = "0.1.0" }
+tilefs-fixtures = { path = "crates/tilefs-fixtures", version = "0.1.0" }
 clap = { version = "4.6", features = ["derive"] }
 clap_complete = "4.6"
 crossbeam-channel = "0.5"
