@@ -1,6 +1,6 @@
 # One definition of every task; CI calls these same recipes. Tasks are memoised on their inputs
 # (scripts/memo.py), so a rerun with no change executes nothing.
-rust := "crates/**/*.rs crates/**/Cargo.toml Cargo.toml"
+rust := "'crates/**/*.rs' 'crates/**/Cargo.toml' Cargo.toml"
 
 default: gate
 

@@ -70,7 +70,13 @@ impl Walker for PortableWalker {
             let name = name_bytes(&entry.file_name());
             self.bump(1);
             match std::fs::symlink_metadata(entry.path()) {
-                Ok(md) => out.push(entry_from_metadata(name, &md)),
+                Ok(md) => {
+                    #[allow(unused_mut)]
+                    let mut e = entry_from_metadata(name, &md);
+                    #[cfg(windows)]
+                    enrich(&entry.path(), &mut e);
+                    out.push(e);
+                }
                 Err(e) => out.push(RawEntry {
                     name,
                     kind: Kind::Other,
@@ -90,7 +96,14 @@ impl Walker for PortableWalker {
 
     fn device_of(&self, path: &Path) -> io::Result<u64> {
         self.bump(1);
-        device_id(&std::fs::symlink_metadata(path)?)
+        let md = std::fs::symlink_metadata(path)?;
+        #[cfg(windows)]
+        {
+            let _ = &md;
+            return Ok(win::info(path)?.volume);
+        }
+        #[cfg(not(windows))]
+        device_id(&md)
     }
 
     fn stat(&self, path: &Path) -> io::Result<RawEntry> {
@@ -114,7 +127,6 @@ fn device_id(md: &std::fs::Metadata) -> io::Result<u64> {
 
 #[cfg(not(unix))]
 fn device_id(_md: &std::fs::Metadata) -> io::Result<u64> {
-    // std exposes no volume serial on this platform; the Windows walker supplies it.
     Ok(0)
 }
 
@@ -148,6 +160,64 @@ pub(crate) fn entry_from_metadata(name: Vec<u8>, md: &std::fs::Metadata) -> RawE
     }
 }
 
+#[cfg(windows)]
+mod win {
+    //! NTFS identity and allocation: the calls `std` leaves unstable. Opening with backup
+    //! semantics lets directories open; opening the reparse point itself means a symlink or
+    //! junction is described, never followed.
+    use std::io;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use std::path::Path;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_STANDARD_INFO, FileStandardInfo, GetFileInformationByHandle,
+        GetFileInformationByHandleEx,
+    };
+
+    pub struct Info {
+        pub links: u32,
+        pub volume: u64,
+        pub id: u64,
+        pub allocated: u64,
+    }
+
+    pub fn info(path: &Path) -> io::Result<Info> {
+        let f = std::fs::OpenOptions::new()
+            .access_mode(0)
+            .share_mode(7)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        let h = f.as_raw_handle();
+        // SAFETY: `h` is a valid open handle for the lifetime of `f`; both out parameters are
+        // zeroed plain-old-data structures of the size the calls expect.
+        unsafe {
+            let mut bh: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
+            if GetFileInformationByHandle(h.cast(), &mut bh) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let mut st: FILE_STANDARD_INFO = std::mem::zeroed();
+            let size =
+                u32::try_from(std::mem::size_of::<FILE_STANDARD_INFO>()).expect("small struct");
+            if GetFileInformationByHandleEx(
+                h.cast(),
+                FileStandardInfo,
+                (&mut st as *mut FILE_STANDARD_INFO).cast(),
+                size,
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Info {
+                links: bh.nNumberOfLinks,
+                volume: u64::from(bh.dwVolumeSerialNumber),
+                id: (u64::from(bh.nFileIndexHigh) << 32) | u64::from(bh.nFileIndexLow),
+                allocated: u64::try_from(st.AllocationSize).unwrap_or(0),
+            })
+        }
+    }
+}
+
 #[cfg(not(unix))]
 pub(crate) fn entry_from_metadata(name: Vec<u8>, md: &std::fs::Metadata) -> RawEntry {
     let ft = md.file_type();
@@ -160,18 +230,39 @@ pub(crate) fn entry_from_metadata(name: Vec<u8>, md: &std::fs::Metadata) -> RawE
     } else {
         Kind::Other
     };
+    let is_file = kind == Kind::File;
     RawEntry {
         name,
         kind,
-        // std has no allocation size on this platform; the logical length is the portable
-        // lower bound until the native Windows walker supplies AllocationSize.
-        physical: if kind == Kind::File { md.len() } else { 0 },
-        logical: if kind == Kind::File { md.len() } else { 0 },
+        physical: if is_file { md.len() } else { 0 },
+        logical: if is_file { md.len() } else { 0 },
         dev: 0,
         id: 0,
         nlink: 1,
         flags: EntryFlags::default(),
-        mtime: 0,
+        mtime: windows_mtime(md),
         error: None,
+    }
+}
+
+/// Seconds since the Unix epoch of the modification time.
+#[cfg(not(unix))]
+fn windows_mtime(md: &std::fs::Metadata) -> i64 {
+    md.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// Adds the NTFS identity, link count and allocation size `std` does not expose.
+#[cfg(windows)]
+fn enrich(path: &Path, e: &mut RawEntry) {
+    if let Ok(i) = win::info(path) {
+        e.dev = i.volume;
+        e.id = i.id;
+        if e.kind == Kind::File {
+            e.nlink = i.links;
+            e.physical = i.allocated;
+        }
     }
 }
