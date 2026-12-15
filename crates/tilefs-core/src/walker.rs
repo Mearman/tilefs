@@ -96,6 +96,89 @@ impl Walker for PortableWalker {
 
     fn device_of(&self, path: &Path) -> io::Result<u64> {
         self.bump(1);
+        volume_id(path)
+    }
+
+    fn stat(&self, path: &Path) -> io::Result<RawEntry>;
+
+    /// Total system calls made through this walker so far (the unit scans report work in).
+    fn syscalls(&self) -> u64;
+}
+
+/// The best walker for the platform this binary was built for.
+pub fn native_walker() -> Box<dyn Walker> {
+    #[cfg(target_os = "macos")]
+    {
+        Box::new(crate::macos::BulkWalker::default())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Box::new(PortableWalker::default())
+    }
+}
+
+/// `std::fs` based walker that works on every platform, one `lstat` per entry.
+///
+/// It is the correctness oracle for the native walkers and the only walker on platforms
+/// without one.
+#[derive(Default)]
+pub struct PortableWalker {
+    calls: std::sync::atomic::AtomicU64,
+}
+
+impl PortableWalker {
+    fn bump(&self, n: u64) {
+        self.calls
+            .fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[cfg(unix)]
+fn name_bytes(n: &std::ffi::OsStr) -> Vec<u8> {
+    use std::os::unix::ffi::OsStrExt;
+    n.as_bytes().to_vec()
+}
+
+#[cfg(not(unix))]
+fn name_bytes(n: &std::ffi::OsStr) -> Vec<u8> {
+    n.to_string_lossy().into_owned().into_bytes()
+}
+
+impl Walker for PortableWalker {
+    fn read_dir(&self, dir: &Path) -> io::Result<Vec<RawEntry>> {
+        self.bump(2); // open and the first listing batch; later batches are not observable here
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let name = name_bytes(&entry.file_name());
+            self.bump(1);
+            match std::fs::symlink_metadata(entry.path()) {
+                Ok(md) => {
+                    #[allow(unused_mut)]
+                    let mut e = entry_from_metadata(name, &md);
+                    #[cfg(windows)]
+                    enrich(&entry.path(), &mut e);
+                    out.push(e);
+                }
+                Err(e) => out.push(RawEntry {
+                    name,
+                    kind: Kind::Other,
+                    physical: 0,
+                    logical: 0,
+                    dev: 0,
+                    id: 0,
+                    nlink: 1,
+                    flags: EntryFlags::default(),
+                    mtime: 0,
+                    error: Some(e.raw_os_error().unwrap_or(-1)),
+                }),
+            }
+        }
+        Ok(out)
+    }
+
+    fn device_of(&self, path: &Path) -> io::Result<u64> {
+        self.bump(1);
         let md = std::fs::symlink_metadata(path)?;
         #[cfg(windows)]
         {
@@ -120,14 +203,19 @@ impl Walker for PortableWalker {
 }
 
 #[cfg(unix)]
-fn device_id(md: &std::fs::Metadata) -> io::Result<u64> {
+fn volume_id(path: &Path) -> io::Result<u64> {
     use std::os::unix::fs::MetadataExt;
-    Ok(md.dev())
+    Ok(std::fs::symlink_metadata(path)?.dev())
 }
 
-#[cfg(not(unix))]
-fn device_id(_md: &std::fs::Metadata) -> io::Result<u64> {
-    Ok(0)
+#[cfg(windows)]
+fn volume_id(path: &Path) -> io::Result<u64> {
+    Ok(win::info(path)?.volume)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn volume_id(path: &Path) -> io::Result<u64> {
+    std::fs::symlink_metadata(path).map(|_| 0)
 }
 
 #[cfg(unix)]

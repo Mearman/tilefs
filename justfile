@@ -8,10 +8,10 @@ fmt:
     python3 scripts/memo.py fmt {{rust}} -- cargo fmt --all --check
 
 lint:
-    python3 scripts/memo.py lint {{rust}} -- cargo clippy --workspace --all-targets -- -D warnings
+    python3 scripts/memo.py lint {{rust}} -- cargo clippy --locked --workspace --all-targets -- -D warnings
 
 test:
-    python3 scripts/memo.py test {{rust}} -- cargo nextest run --workspace
+    python3 scripts/memo.py test {{rust}} -- cargo nextest run --locked --workspace
 
 check-claims:
     python3 scripts/check_claims.py
