@@ -65,8 +65,8 @@ jobs:
         include:
           - { os: macos-latest, target: aarch64-apple-darwin, kind: macos }
           - { os: macos-latest, target: x86_64-apple-darwin, kind: macos }
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, kind: linux, arch: x86_64 }
-          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, kind: linux, arch: aarch64 }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, kind: linux, arch: x86_64 }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, kind: linux, arch: aarch64 }
           - { os: windows-latest, target: x86_64-pc-windows-msvc, kind: windows, arch: x86_64 }
     runs-on: ${{ matrix.os }}
     steps:
@@ -85,6 +85,9 @@ jobs:
         run: echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
         env:
           TAG: ${{ needs.plan.outputs.tag }}
+      - name: musl toolchain (static Linux binaries)
+        if: matrix.kind == 'linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
       - name: Build
         run: cargo build --release --locked -p tilefs-cli --target ${{ matrix.target }}
       - name: Stage the binary
@@ -107,12 +110,17 @@ jobs:
           cargo deb -p tilefs-cli --no-build --no-strip --target ${{ matrix.target }} -o "dist/tilefs-${VERSION}-linux-${{ matrix.arch }}.deb"
           cargo generate-rpm -p crates/tilefs-cli --target ${{ matrix.target }} -o "dist/tilefs-${VERSION}-linux-${{ matrix.arch }}.rpm"
           tar -C "target/${{ matrix.target }}/release" -czf "dist/tilefs-${VERSION}-linux-${{ matrix.arch }}.tar.gz" tilefs
+          # Standalone: statically linked, runs on any distribution with no installer.
+          cp "target/${{ matrix.target }}/release/tilefs" "dist/tilefs-${VERSION}-linux-${{ matrix.arch }}"
+          chmod 755 "dist/tilefs-${VERSION}-linux-${{ matrix.arch }}"
+          if ldd "dist/tilefs-${VERSION}-linux-${{ matrix.arch }}" 2>&1 | grep -qv "not a dynamic"; then echo "binary is not static"; ldd "dist/tilefs-${VERSION}-linux-${{ matrix.arch }}"; exit 1; fi
       - name: Windows installers
         if: matrix.kind == 'windows'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Compress-Archive -Path "target/${{ matrix.target }}/release/tilefs.exe" -DestinationPath "dist/tilefs-$env:VERSION-windows-${{ matrix.arch }}.zip"
+          Copy-Item "target/${{ matrix.target }}/release/tilefs.exe" "dist/tilefs-$env:VERSION-windows-${{ matrix.arch }}.exe"
           choco install wixtoolset --no-progress -y
           $wix = (Get-ChildItem "C:\Program Files (x86)\WiX Toolset*\bin" | Select-Object -First 1).FullName
           & "$wix\candle.exe" -nologo -dVersion="$env:VERSION" -dExe="target/${{ matrix.target }}/release/tilefs.exe" -out wix/main.wixobj wix/main.wxs
@@ -146,6 +154,8 @@ jobs:
           codesign --force --sign - --timestamp=none root/usr/local/bin/tilefs
           codesign --verify --verbose=2 root/usr/local/bin/tilefs
           tar -C root/usr/local/bin -czf "dist/tilefs-${VERSION}-macos-universal.tar.gz" tilefs
+          cp root/usr/local/bin/tilefs "dist/tilefs-${VERSION}-macos-universal"
+          chmod 755 "dist/tilefs-${VERSION}-macos-universal"
           pkgbuild --root root --identifier dev.mearman.tilefs --version "$VERSION" --install-location / "dist/tilefs-${VERSION}-macos-universal.pkg"
           cp root/usr/local/bin/tilefs dmg/tilefs
           hdiutil create -volname "tilefs ${VERSION}" -srcfolder dmg -ov -format UDZO "dist/tilefs-${VERSION}-macos-universal.dmg"
