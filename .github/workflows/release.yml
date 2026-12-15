@@ -129,6 +129,8 @@ jobs:
           $wix = (Get-ChildItem "C:\Program Files (x86)\WiX Toolset*\bin" | Select-Object -First 1).FullName
           & "$wix\candle.exe" -nologo -arch x64 -dVersion="$env:VERSION" -dExe="target/${{ matrix.target }}/release/tilefs.exe" -out wix/main.wixobj wix/main.wxs
           & "$wix\light.exe" -nologo -out "dist/tilefs-$env:VERSION-windows-${{ matrix.arch }}.msi" wix/main.wixobj
+          # light.exe writes a debug database beside the installer; it is not a release asset.
+          Remove-Item dist/*.wixpdb -ErrorAction SilentlyContinue
       - uses: actions/upload-artifact@v4
         if: matrix.kind != 'macos'
         with:
