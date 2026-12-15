@@ -19,6 +19,7 @@ windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32
 
 [dev-dependencies]
 tempfile.workspace = true
+proptest.workspace = true
 tilefs-fixtures.workspace = true
 
 [lints]

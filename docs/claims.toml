@@ -61,3 +61,13 @@ milestone = 5
 id = "treemap-tui"
 status = "planned"
 milestone = 3
+
+[[claim]]
+id = "rescan-rereads-no-more-than-the-changed-fraction"
+status = "shipped"
+test = "crates/tilefs-core/tests/rescan_acceptance.rs::rescan_rereads_no_more_than_the_changed_fraction_plus_ancestors"
+
+[[claim]]
+id = "validation-work-never-grows-over-twenty-churn-rounds"
+status = "shipped"
+test = "crates/tilefs-core/tests/rescan_acceptance.rs::validation_work_over_twenty_churn_rounds_never_grows"
